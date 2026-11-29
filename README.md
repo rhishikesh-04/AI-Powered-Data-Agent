@@ -125,11 +125,11 @@ flowchart TD
         F --> G[Publish Docker Image]
     end
 
-    G --> H[GitHub Container Registry]
-    H -->|Manual pull and verify| CS[AWS CloudShell]
-    CS -->|Tag and push| ECR[Amazon ECR - Private Registry]
+        G --> H[GitHub Container Registry]
 
     subgraph AWS[AWS Cloud]
+        H -->|Manual pull and verify| CS[AWS CloudShell]
+        CS -->|Tag and push| ECR[Amazon ECR - Private Registry]
         subgraph EC2[Amazon EC2 - Ubuntu]
             I[Systemd Deployment Timer]
             J[Automated Deployment Script]
@@ -830,8 +830,7 @@ Resource usage and remaining credits should be monitored regularly.
 - GHCR-to-ECR promotion is manual; OIDC configuration was unavailable
   on the current AWS account.
 - CloudShell Docker login stores a temporary token locally unless a helper
-  is configured; log out after promotion. Latest logout is not confirmed.
-- Ubuntu security repository connectivity warning remains unresolved.
+  is configured; log out after each image promotion.
 - Application health checks do not validate every AI workflow.
 - Automated rollback depends on the previous image remaining available.
 - Rollback does not cover every possible infrastructure failure.
