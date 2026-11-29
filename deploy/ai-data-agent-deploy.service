@@ -8,6 +8,7 @@ Requires=docker.service
 Type=oneshot
 User=root
 WorkingDirectory=/opt/ai-data-agent
+Environment="AWS_ECR_DISABLE_CACHE=true"
 ExecStart=/usr/local/sbin/ai-data-agent-auto-deploy
 TimeoutStartSec=600
 StandardOutput=journal

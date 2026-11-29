@@ -5,7 +5,8 @@ questions into SQL queries and performs ETL operations using LangGraph,
 FastAPI, and PostgreSQL.
 
 The application is containerized using Docker and deployed on AWS EC2
-with an automated CI/CD pipeline, health checks, rollback mechanisms,
+with automated CI and EC2 deployment, manual GHCR-to-ECR image promotion,
+health checks, rollback mechanisms,
 infrastructure monitoring, and email notifications.
 
 ---
@@ -27,7 +28,9 @@ user requests to the appropriate specialized agent.
 - API data extraction and CSV transformation.
 - REST API using FastAPI.
 - Docker-based containerization.
-- Automated CI/CD using GitHub Actions.
+- Automated CI using GitHub Actions.
+- Private Amazon ECR registry with IAM-based pull authentication.
+- Manual promotion from GHCR to ECR followed by automatic EC2 deployment.
 - Automated AWS EC2 deployment.
 - Health-check-based rollback mechanism.
 - Infrastructure monitoring and email alerts.
@@ -47,7 +50,9 @@ user requests to the appropriate specialized agent.
 | Testing                 | Pytest                                 |
 | Containerization        | Docker, Docker Compose                 |
 | CI/CD                   | GitHub Actions                         |
-| Container Registry      | GitHub Container Registry (GHCR)       |
+| Container Registry      | GHCR, Amazon ECR (private)             |
+| Registry Authentication | Amazon ECR credential helper, IAM      |
+| Image Promotion         | AWS CloudShell (manual)                 |
 | Cloud Platform          | AWS                                    |
 | Compute                 | Amazon EC2                             |
 | Storage                 | Amazon EBS, Docker Volumes             |
@@ -121,6 +126,8 @@ flowchart TD
     end
 
     G --> H[GitHub Container Registry]
+    H -->|Manual pull and verify| CS[AWS CloudShell]
+    CS -->|Tag and push| ECR[Amazon ECR - Private Registry]
 
     subgraph AWS[AWS Cloud]
         subgraph EC2[Amazon EC2 - Ubuntu]
@@ -143,17 +150,26 @@ flowchart TD
         end
 
         Q[AWS IAM Role] --> R[AWS Systems Manager]
+        Q --> CH[ECR Credential Helper]
+        CH -->|Temporary authentication| J
         R --> EC2
 
         EC2 --> S[Amazon CloudWatch]
         S --> T[Amazon SNS]
     end
 
-    H -->|Pull Docker Image| J
+    ECR -->|Pull Docker Image| J
     T --> U[Email Notifications]
 
     V[Authorized User] -->|SSH Tunnel| K
 ```
+
+---
+
+Phase 1 used direct GHCR-to-EC2 deployment. Phase 2 retains GHCR as
+the CI publishing registry and uses private ECR as the production registry.
+The CloudShell promotion step is manual because OIDC identity-provider
+configuration was unavailable on the current AWS account.
 
 ---
 
@@ -215,8 +231,8 @@ The application uses Docker Compose to manage two services.
 
 ## 7. CI/CD Pipeline
 
-The CI/CD pipeline automates application testing, container image
-creation, image publishing, and deployment.
+The pipeline automates application testing, image creation, GHCR
+publishing and EC2 deployment after manual promotion to ECR.
 
 ### Continuous Integration
 
@@ -239,11 +255,36 @@ Docker images are published with:
 Pull requests execute testing and image building without publishing
 the Docker image.
 
+### Manual Release Promotion to ECR
+
+Run in AWS CloudShell (Sydney), using the full SHA of the intended release:
+
+```bash
+SOURCE=ghcr.io/rhishikesh-04/ai-powered-data-agent
+REGISTRY=651095937719.dkr.ecr.ap-southeast-2.amazonaws.com
+DESTINATION=$REGISTRY/ai-powered-data-agent:latest
+RELEASE_SHA=5145f15eef894cbaea791343cba91e986b50c1cd
+
+docker buildx imagetools inspect "$SOURCE:$RELEASE_SHA"
+docker pull --platform linux/amd64 "$SOURCE:$RELEASE_SHA"
+aws ecr get-login-password --region ap-southeast-2 | docker login --username AWS --password-stdin "$REGISTRY"
+docker tag "$SOURCE:$RELEASE_SHA" "$DESTINATION"
+docker push "$DESTINATION"
+aws ecr describe-images --repository-name ai-powered-data-agent --image-ids imageTag=latest --region ap-southeast-2
+docker logout "$REGISTRY"
+```
+
+Replace the example SHA for future releases. Verify the release digest before
+promotion and compare the ECR registry digest with the push output. The
+single-platform ECR manifest digest may differ from the GHCR image index.
+Pushing to ECR can trigger automatic deployment; no manual restart is needed.
+See [ECR authentication setup](deploy/ecr-setup.md).
+
 ### Continuous Deployment
 
 A pull-based deployment mechanism runs on AWS EC2.
 
-A Systemd timer checks GitHub Container Registry for application
+A Systemd timer checks Amazon ECR for application
 updates approximately every five minutes after the previous
 deployment check finishes.
 
@@ -327,11 +368,23 @@ AmazonSSMManagedInstanceCore managed policy.
 This allows the instance to communicate with AWS Systems Manager
 without manually configuring permanent AWS access keys.
 
+The EC2 role also includes the inline AI-Data-Agent-ECR-Pull-Policy:
+
+- `ecr:GetAuthorizationToken` on all resources (required for authentication).
+- `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` and
+  `ecr:BatchCheckLayerAvailability` restricted to the project repository.
+- No ECR push or delete permissions are needed on EC2.
+
+The root Docker configuration uses the ECR credential helper (`ecr-login`).
+The systemd service disables helper token caching with
+`AWS_ECR_DISABLE_CACHE=true`. See [ECR setup](deploy/ecr-setup.md).
+
 ### AWS Systems Manager
 
 - Managed instance registration.
 - Fleet Manager visibility.
 - Remote command execution using Run Command.
+- Browser-based Session Manager access.
 
 ### Secret Management
 
@@ -484,7 +537,10 @@ docker compose stop
 - SSH access to the instance.
 - Required application environment variables.
 - PostgreSQL database backup.
-- Access to the published GHCR image.
+- Access to the published GHCR image for the original bootstrap scripts.
+- Private ECR repository containing the intended release image.
+- EC2 IAM pull permissions and root Docker credential helper configured
+  as described in [ECR setup](deploy/ecr-setup.md).
 
 ### Clone the Repository on EC2
 
@@ -502,7 +558,12 @@ cd AI-Powered-Data-Agent
 bash deploy/install-docker.sh
 ```
 
-### Initial Application Deployment
+### Initial Application Deployment (Phase 1 bootstrap)
+
+The original bootstrap scripts use the project-root Compose configuration.
+The secured production configuration below uses ECR. Review the bootstrap
+image source before running these scripts on a new server. Do not rerun
+initial database restoration on an existing deployment.
 
 Securely transfer the required `.env` file and database backup
 to the EC2 instance.
@@ -523,6 +584,9 @@ The restore script is intended for initial database restoration.
 Review its backup path requirements before execution.
 
 ### Configure Secured Deployment Directory
+
+For Phase 2, complete the [ECR authentication setup](deploy/ecr-setup.md)
+and verify the private image pull before starting the secured configuration.
 
 ```bash
 sudo install -d -o root -g root -m 750 /opt/ai-data-agent
@@ -663,7 +727,8 @@ AI-Powered-Data-Agent/
 |   |-- auto-deploy.sh
 |   |-- ai-data-agent-deploy.service
 |   |-- ai-data-agent-deploy.timer
-|   `-- docker-compose.aws.yml
+|   |-- docker-compose.aws.yml
+|   `-- ecr-setup.md
 |
 |-- tests/
 |   |-- test_etl_filter.py
@@ -708,7 +773,25 @@ The following components were tested during project implementation:
 | Manual deployment commands for observed update | None               |
 | Application health check                       | Passed             |
 
-These results represent a successful observed deployment run,
+### Phase 2 — ECR Release Verification (November 29, 2026)
+
+| Check | Observed result |
+| --- | --- |
+| GitHub Actions CI | Passed, 53 seconds |
+| GHCR latest and commit SHA index digests | Matched |
+| ECR publication and registry digest | Matched |
+| ECR authentication from EC2 | Passed |
+| Automatic EC2 deployment | Passed |
+| Container recreation to successful health check | 18 seconds |
+| Production `/version` | 1.0.2 |
+| Manual EC2 restart | None |
+| GHCR-to-ECR promotion | Manual |
+
+SQL user count, supported API extraction and CSV filtering were verified
+following the ECR migration, before the v1.0.2 release. The v1.0.2 test
+verified automatic deployment, health and version.
+
+These results represent successful observed deployment runs,
 not guaranteed performance benchmarks.
 
 ---
@@ -729,6 +812,7 @@ Cost-management measures include:
 - No dedicated load balancer.
 - No managed Kubernetes cluster.
 - No separate managed database instance.
+- ECR storage consumes AWS credits; monitor retained images and storage usage.
 
 AWS budget alerts are notifications, not hard spending limits.
 Resource usage and remaining credits should be monitored regularly.
@@ -743,6 +827,11 @@ Resource usage and remaining credits should be monitored regularly.
 - PostgreSQL and the application share the same EC2 instance.
 - Deployment checks use a polling-based Systemd timer.
 - Deployment uses the mutable latest image tag.
+- GHCR-to-ECR promotion is manual; OIDC configuration was unavailable
+  on the current AWS account.
+- CloudShell Docker login stores a temporary token locally unless a helper
+  is configured; log out after promotion. Latest logout is not confirmed.
+- Ubuntu security repository connectivity warning remains unresolved.
 - Application health checks do not validate every AI workflow.
 - Automated rollback depends on the previous image remaining available.
 - Rollback does not cover every possible infrastructure failure.
@@ -754,7 +843,8 @@ Resource usage and remaining credits should be monitored regularly.
 
 ## 19. Future Enhancements
 
-- Amazon Elastic Container Registry (ECR).
+- Automated GitHub-to-ECR publication using OIDC when available.
+- ECR lifecycle policies and registry-level vulnerability scanning.
 - Kubernetes-based container orchestration.
 - Amazon Elastic Kubernetes Service (EKS).
 - Infrastructure as Code using Terraform.
@@ -786,6 +876,8 @@ This project demonstrates practical knowledge of:
 - Bash scripting and Systemd automation.
 - Health-check-based deployment and rollback.
 - AWS IAM and Systems Manager.
+- Private ECR registry management and temporary credential authentication.
+- Release digest verification and manual image promotion.
 - Infrastructure monitoring and alerting.
 - Cloud security and cost management.
 

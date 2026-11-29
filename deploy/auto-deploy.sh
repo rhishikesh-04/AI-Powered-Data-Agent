@@ -4,7 +4,7 @@ set -Eeuo pipefail
 
 cd /opt/ai-data-agent
 
-IMAGE="ghcr.io/rhishikesh-04/ai-powered-data-agent:latest"
+IMAGE="651095937719.dkr.ecr.ap-southeast-2.amazonaws.com/ai-powered-data-agent:latest"
 SERVICE="ai-data-agent"
 HEALTH_URL="http://127.0.0.1:8002/health"
 ROLLBACK_IMAGE="ai-data-agent:rollback"

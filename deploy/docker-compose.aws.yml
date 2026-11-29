@@ -18,7 +18,7 @@ services:
       retries: 5
 
   ai-data-agent:
-    image: ghcr.io/rhishikesh-04/ai-powered-data-agent:latest
+    image: 651095937719.dkr.ecr.ap-southeast-2.amazonaws.com/ai-powered-data-agent:latest
     restart: unless-stopped
     mem_limit: 400m
     ports:
