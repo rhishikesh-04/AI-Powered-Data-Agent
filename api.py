@@ -25,7 +25,7 @@ def health():
 def version():
     return {
         "application": "AI Data Agent",
-        "version": "1.0.1"
+        "version": "1.0.2"
     }    
 
 
