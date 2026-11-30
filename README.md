@@ -52,7 +52,7 @@ user requests to the appropriate specialized agent.
 | CI/CD                   | GitHub Actions                         |
 | Container Registry      | GHCR, Amazon ECR (private)             |
 | Registry Authentication | Amazon ECR credential helper, IAM      |
-| Image Promotion         | AWS CloudShell (manual)                 |
+| Image Promotion         | AWS CloudShell (manual)                |
 | Cloud Platform          | AWS                                    |
 | Compute                 | Amazon EC2                             |
 | Storage                 | Amazon EBS, Docker Volumes             |
@@ -134,6 +134,15 @@ flowchart TD
             I[Systemd Deployment Timer]
             J[Automated Deployment Script]
             I --> J
+            NG[Nginx - HTTPS Reverse Proxy]
+            AUTH[HTTP Basic Authentication]
+            CERT[Let's Encrypt TLS Certificate]
+            CB[Certbot - Automatic Renewal]
+
+            CB -->|Renew certificate| CERT
+            CERT -->|Provide TLS certificate| NG
+            NG -->|Check credentials| AUTH
+            AUTH -->|Authorized - localhost:8002| K
 
             subgraph Docker[Docker Compose]
                 K[AI Data Agent - FastAPI]
@@ -161,7 +170,10 @@ flowchart TD
     ECR -->|Pull Docker Image| J
     T --> U[Email Notifications]
 
-    V[Authorized User] -->|SSH Tunnel| K
+    V[Authorized User] -->|HTTPS Port 443| DNS[DuckDNS Domain]
+    DNS -->|ai-data-agent-aws.duckdns.org| NG
+
+    W[Developer] -->|Optional SSH Tunnel| K
 ```
 
 ---
@@ -690,8 +702,28 @@ curl http://127.0.0.1:8002/version
 
 ## 14. Secure Application Access
 
-The application is accessible through SSH port forwarding
-without publicly exposing the FastAPI port.
+The application supports secure HTTPS access through DuckDNS,
+Nginx reverse proxy, and Let's Encrypt TLS certificates.
+
+### Primary Access — HTTPS
+
+- Domain-based access without an SSH tunnel.
+- TLS-encrypted communication.
+- HTTP Basic Authentication.
+- HTTPS access restricted to authorized IP addresses.
+- Automatic HTTP-to-HTTPS redirection.
+- Automated certificate renewal using Certbot.
+
+Open `https://YOUR_DOMAIN/docs` and authenticate using the
+configured username and password.
+
+See [HTTPS deployment setup](deploy/https-setup.md) for
+configuration, validation, and maintenance instructions.
+
+### Alternative Access — SSH Tunnel
+
+SSH port forwarding remains available as an alternative
+access method without publicly exposing the FastAPI port.
 
 Run the following command from the local computer:
 
@@ -775,17 +807,17 @@ The following components were tested during project implementation:
 
 ### Phase 2 — ECR Release Verification (November 29, 2026)
 
-| Check | Observed result |
-| --- | --- |
-| GitHub Actions CI | Passed, 53 seconds |
-| GHCR latest and commit SHA index digests | Matched |
-| ECR publication and registry digest | Matched |
-| ECR authentication from EC2 | Passed |
-| Automatic EC2 deployment | Passed |
-| Container recreation to successful health check | 18 seconds |
-| Production `/version` | 1.0.2 |
-| Manual EC2 restart | None |
-| GHCR-to-ECR promotion | Manual |
+| Check                                           | Observed result    |
+| ----------------------------------------------- | ------------------ |
+| GitHub Actions CI                               | Passed, 53 seconds |
+| GHCR latest and commit SHA index digests        | Matched            |
+| ECR publication and registry digest             | Matched            |
+| ECR authentication from EC2                     | Passed             |
+| Automatic EC2 deployment                        | Passed             |
+| Container recreation to successful health check | 18 seconds         |
+| Production `/version`                         | 1.0.2              |
+| Manual EC2 restart                              | None               |
+| GHCR-to-ECR promotion                           | Manual             |
 
 SQL user count, supported API extraction and CSV filtering were verified
 following the ECR migration, before the v1.0.2 release. The v1.0.2 test
